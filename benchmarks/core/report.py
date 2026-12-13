@@ -3,404 +3,152 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from statistics import mean
 
-import matplotlib.pyplot as plt
-import seaborn as sns
-
+from benchmarks.core.config import BenchmarkConfig
+from benchmarks.core.data import DATASET_REGISTRY
 from benchmarks.core.latency import run_latency_benchmark
+from benchmarks.core.runner import _aggregate, _key, _points, _read_result
 
 logger = logging.getLogger(__name__)
-
-# Set up seaborn styling
-sns.set_theme(style="whitegrid", palette="muted")
-
-
-STRATEGIES = ["mmr", "msd", "dpp", "ssd"]
-
-# Relevance floors: keep configs with at least this fraction of baseline nDCG
-RELEVANCE_FLOORS = [0.99, 0.95]  # Strict and default
-
-
-def _compute_relevance_budgeted_scores(
-    all_data: list[dict],
-    relevance_floor: float = 0.95,
-) -> dict[str, dict[str, dict[str, float | str]]]:
-    """
-    Compute best configs per strategy under a relevance floor constraint.
-
-    For each dataset, finds strategies that maximize ILAD, ILMD, and combined diversity
-    while maintaining >= relevance_floor of baseline (lambda=0) nDCG.
-
-    Returns dict mapping dataset -> goal -> {strategy, lambda, ndcg, ilad, ilmd, score}
-    """
-    datasets = sorted(set(p["dataset"] for p in all_data))
-    results: dict[str, dict[str, dict[str, float | str]]] = {}
-
-    for dataset in datasets:
-        dataset_points = [p for p in all_data if p["dataset"] == dataset]
-
-        # Find baseline nDCG (lambda=0, or minimum lambda for each strategy)
-        baseline_ndcg = 0.0
-        for strategy in STRATEGIES:
-            strategy_points = [p for p in dataset_points if p["strategy"] == strategy]
-            if strategy_points:
-                min_lambda_point = min(strategy_points, key=lambda x: x["lambda"])
-                baseline_ndcg = max(baseline_ndcg, min_lambda_point["ndcg"])
-
-        if baseline_ndcg == 0:
-            continue
-
-        ndcg_floor = relevance_floor * baseline_ndcg
-
-        # Find baseline (lambda=0) and max for normalization
-        ilad_baseline = (
-            min(p["ilad"] for p in dataset_points if p["lambda"] == 0.0)
-            if any(p["lambda"] == 0.0 for p in dataset_points)
-            else min(p["ilad"] for p in dataset_points)
-        )
-        ilmd_baseline = (
-            min(p["ilmd"] for p in dataset_points if p["lambda"] == 0.0)
-            if any(p["lambda"] == 0.0 for p in dataset_points)
-            else min(p["ilmd"] for p in dataset_points)
-        )
-        ilad_max = max(p["ilad"] for p in dataset_points)
-        ilmd_max = max(p["ilmd"] for p in dataset_points)
-
-        # Filter to feasible configs (above relevance floor)
-        feasible = [p for p in dataset_points if p["ndcg"] >= ndcg_floor]
-
-        if not feasible:
-            continue
-
-        results[dataset] = {}
-
-        # Goal 1: Max ILAD (tie-break by higher nDCG, lower lambda)
-        best_ilad = max(feasible, key=lambda x: (x["ilad"], x["ndcg"], -x["lambda"]))
-        results[dataset]["max_ilad"] = {
-            "strategy": best_ilad["strategy"],
-            "lambda": best_ilad["lambda"],
-            "ndcg": best_ilad["ndcg"],
-            "ndcg_vs_baseline": best_ilad["ndcg"] / baseline_ndcg,
-            "ilad": best_ilad["ilad"],
-            "ilmd": best_ilad["ilmd"],
-        }
-
-        # Goal 2: Max ILMD (tie-break by higher nDCG, lower lambda)
-        best_ilmd = max(feasible, key=lambda x: (x["ilmd"], x["ndcg"], -x["lambda"]))
-        results[dataset]["max_ilmd"] = {
-            "strategy": best_ilmd["strategy"],
-            "lambda": best_ilmd["lambda"],
-            "ndcg": best_ilmd["ndcg"],
-            "ndcg_vs_baseline": best_ilmd["ndcg"] / baseline_ndcg,
-            "ilad": best_ilmd["ilad"],
-            "ilmd": best_ilmd["ilmd"],
-        }
-
-        # Goal 3: Best combined (geometric mean of normalized gains relative to baseline)
-        def combined_score(point: dict) -> float:
-            """2-way score: geometric mean of ILAD and ILMD gains."""
-            ilad_range = ilad_max - ilad_baseline
-            ilmd_range = ilmd_max - ilmd_baseline
-            if ilad_range == 0 or ilmd_range == 0:
-                return 0.0
-            # Clamp gains to [0, 1] to handle noise/non-monotonic behavior
-            ilad_gain = max(0.0, min(1.0, (point["ilad"] - ilad_baseline) / ilad_range))
-            ilmd_gain = max(0.0, min(1.0, (point["ilmd"] - ilmd_baseline) / ilmd_range))
-            return (ilad_gain * ilmd_gain) ** 0.5  # Geometric mean
-
-        def combined_score_3way(point: dict) -> float:
-            """3-way score: includes nDCG gain (rewards relevance improvement)."""
-            ilad_range = ilad_max - ilad_baseline
-            ilmd_range = ilmd_max - ilmd_baseline
-            if ilad_range == 0 or ilmd_range == 0:
-                return 0.0
-            ilad_gain = max(0.0, min(1.0, (point["ilad"] - ilad_baseline) / ilad_range))
-            ilmd_gain = max(0.0, min(1.0, (point["ilmd"] - ilmd_baseline) / ilmd_range))
-            # nDCG gain: ratio vs baseline, clamped to [0, 2] then normalized to [0, 1]
-            ndcg_ratio = point["ndcg"] / baseline_ndcg if baseline_ndcg > 0 else 1.0
-            ndcg_gain = max(0.0, min(1.0, (ndcg_ratio - 0.5) / 1.0))  # 0.5-1.5 -> 0-1
-            return (ilad_gain * ilmd_gain * ndcg_gain) ** (1 / 3)  # Cubic root for 3-way
-
-        # Tie-break by higher nDCG, lower lambda
-        best_combined = max(feasible, key=lambda p: (combined_score(p), p["ndcg"], -p["lambda"]))
-        results[dataset]["best_combined"] = {
-            "strategy": best_combined["strategy"],
-            "lambda": best_combined["lambda"],
-            "ndcg": best_combined["ndcg"],
-            "ndcg_vs_baseline": best_combined["ndcg"] / baseline_ndcg,
-            "ilad": best_combined["ilad"],
-            "ilmd": best_combined["ilmd"],
-            "score": combined_score(best_combined),
-        }
-
-        # Goal 4: Best 3-way score (includes nDCG improvement)
-        best_3way = max(feasible, key=lambda p: (combined_score_3way(p), p["ndcg"], -p["lambda"]))
-        results[dataset]["best_3way"] = {
-            "strategy": best_3way["strategy"],
-            "lambda": best_3way["lambda"],
-            "ndcg": best_3way["ndcg"],
-            "ndcg_vs_baseline": best_3way["ndcg"] / baseline_ndcg,
-            "ilad": best_3way["ilad"],
-            "ilmd": best_3way["ilmd"],
-            "score": combined_score_3way(best_3way),
-        }
-
-    return results
+CONFIG = BenchmarkConfig(extra_smmr_diversities=(0.95, 0.99))
+STRATEGIES = [strategy.value for strategy in CONFIG.strategies]
+NAMES = {
+    "ml-32m": "MovieLens-32M",
+    "lastfm": "Last.fm",
+    "amazon-video-games": "Amazon Video Games",
+    "goodreads": "Goodreads",
+}
+OBJECTIVES = {"Accuracy": None, "Diversity at ≥99% relevance": 0.99, "Diversity at ≥95% relevance": 0.95}
 
 
-def _get_dataset_baseline_and_bounds(
-    dataset_points: list[dict],
-) -> tuple[float, float, float, float, float] | None:
-    """Get baseline nDCG and normalization bounds (baseline, not min) for a dataset."""
-    baseline_ndcg = 0.0
+def _score(row: dict, baseline: dict, maxima: dict) -> float:
+    gains = []
+    for metric in ("ilad", "ilmd"):
+        span = maxima[metric] - baseline[metric]
+        if span <= 0:
+            return 0.0
+        gains.append(min(1.0, max(0.0, (row[metric] - baseline[metric]) / span)))
+    return (gains[0] * gains[1]) ** 0.5
+
+
+def _select(points: list[dict], floor: float | None, *, published: bool = False) -> tuple[dict, dict, dict]:
+    """Select one averaged configuration per strategy, using common feasible maxima."""
+    baseline = next(p for p in points if _key(p) == ("mmr", 0.0, None, None))
+    feasible = [p for p in points if floor is None or p["ndcg@10"] >= floor * baseline["ndcg@10"]]
+    reference = [p for p in feasible if p["strategy"] != "smmr"] if published else feasible
+    maxima = {m: max(p[m] for p in reference) for m in ("ilad", "ilmd")}
+    winners = {}
     for strategy in STRATEGIES:
-        strategy_points = [p for p in dataset_points if p["strategy"] == strategy]
-        if strategy_points:
-            min_lambda_point = min(strategy_points, key=lambda x: x["lambda"])
-            baseline_ndcg = max(baseline_ndcg, min_lambda_point["ndcg"])
-
-    if baseline_ndcg == 0:
-        return None
-
-    # Use baseline (lambda=0) values, not min
-    has_baseline = any(p["lambda"] == 0.0 for p in dataset_points)
-    if has_baseline:
-        ilad_baseline = float(min(p["ilad"] for p in dataset_points if p["lambda"] == 0.0))
-        ilmd_baseline = float(min(p["ilmd"] for p in dataset_points if p["lambda"] == 0.0))
-    else:
-        ilad_baseline = float(min(p["ilad"] for p in dataset_points))
-        ilmd_baseline = float(min(p["ilmd"] for p in dataset_points))
-
-    ilad_max = float(max(p["ilad"] for p in dataset_points))
-    ilmd_max = float(max(p["ilmd"] for p in dataset_points))
-
-    if ilad_max == ilad_baseline or ilmd_max == ilmd_baseline:
-        return None
-
-    return baseline_ndcg, ilad_baseline, ilad_max, ilmd_baseline, ilmd_max
+        candidates = [p for p in feasible if p["strategy"] == strategy]
+        if candidates:
+            best = max(
+                candidates,
+                key=lambda p: (
+                    _score(p, baseline, maxima) if floor else 0,
+                    p["ndcg@10"],
+                    -p["diversity"],
+                    -p.get("temperature", 0),
+                    -p.get("scale_factor", 0),
+                ),
+            )
+            winners[strategy] = dict(best, score=_score(best, baseline, maxima))
+    return winners, baseline, maxima
 
 
-def _aggregate_strategy_metrics(strategy_data: dict[str, list[float]]) -> dict[str, float]:
-    """Aggregate per-dataset metrics into averages."""
-    return {key: sum(values) / len(values) if values else 0.0 for key, values in strategy_data.items()}
+def _dataset_points(data: dict) -> list[dict]:
+    """Average only complete per-strategy grids, with equal weight for each split."""
+    runs = data["per_run_results"]
+    expected = _points(CONFIG)
+    complete: list[dict] = []
+    for strategy in STRATEGIES:
+        grid = {p for p in expected if p[0] == strategy}
+        splits = [[row for row in runs.get(str(i), []) if _key(row) in grid] for i in range(CONFIG.n_runs)]
+        if all(len(split) == len(grid) and {_key(row) for row in split} == grid for split in splits):
+            complete.extend(row for split in splits for row in split)
+    return _aggregate(complete)
 
 
-def _compute_combined_score_2way(
-    point: dict, ilad_baseline: float, ilad_range: float, ilmd_baseline: float, ilmd_range: float
-) -> float:
-    """Compute 2-way combined score (ILAD × ILMD)."""
-    if ilad_range <= 0 or ilmd_range <= 0:
-        return 0.0
-    ilad_gain = max(0.0, min(1.0, (point["ilad"] - ilad_baseline) / ilad_range))
-    ilmd_gain = max(0.0, min(1.0, (point["ilmd"] - ilmd_baseline) / ilmd_range))
-    return (ilad_gain * ilmd_gain) ** 0.5
+def _gain(value: float, base: float) -> float:
+    return 100 * (value / base - 1)
 
 
-def _update_accumulator(
-    acc: dict[str, list[float]],
-    point: dict,
-    baseline_ndcg: float,
-    ilad_baseline: float,
-    ilad_range: float,
-    ilmd_baseline: float,
-    ilmd_range: float,
-) -> None:
-    """Update accumulator with a point's metrics."""
-    acc["scores"].append(_compute_combined_score_2way(point, ilad_baseline, ilad_range, ilmd_baseline, ilmd_range))
-    acc["ilads"].append(point["ilad"])
-    acc["ilmds"].append(point["ilmd"])
-    acc["ndcg_ret"].append(point["ndcg"] / baseline_ndcg if baseline_ndcg > 0 else 0)
-    acc["lambdas"].append(point["lambda"])
-    if ilad_baseline > 0:
-        acc["ilad_pct"].append((point["ilad"] - ilad_baseline) / ilad_baseline * 100)
-    if ilmd_baseline > 0:
-        acc["ilmd_pct"].append((point["ilmd"] - ilmd_baseline) / ilmd_baseline * 100)
-    acc["ndcg_gain"].append((point["ndcg"] / baseline_ndcg - 1) * 100 if baseline_ndcg > 0 else 0)
+def _table(headers: list[str], rows: list[list[str]]) -> str:
+    lines = [headers, ["---"] * len(headers), *rows]
+    return "\n".join("| " + " | ".join(line) + " |" for line in lines)
 
 
-def _get_bounds_for_dataset(
-    dataset_points: list[dict], feasible_all: list[dict], relevance_floor: float | None, rank_by_ndcg: bool
-) -> tuple[float, float, float, float] | None:
-    """Get normalization bounds for a dataset (supports feasible-max normalization)."""
-    bounds = _get_dataset_baseline_and_bounds(dataset_points)
-    if bounds is None:
-        return None
-
-    baseline_ndcg, ilad_baseline, ilad_max_global, ilmd_baseline, ilmd_max_global = bounds
-
-    # For diversity ranking with floor, use feasible-max normalization
-    if relevance_floor is not None and not rank_by_ndcg and feasible_all:
-        ilad_max = max(p["ilad"] for p in feasible_all)
-        ilmd_max = max(p["ilmd"] for p in feasible_all)
-    else:
-        ilad_max = ilad_max_global
-        ilmd_max = ilmd_max_global
-
-    return ilad_baseline, ilad_max - ilad_baseline, ilmd_baseline, ilmd_max - ilmd_baseline
+def _summary(winners: dict, floor: float | None) -> str:
+    ranked, missing = [], []
+    for strategy in STRATEGIES:
+        selected = [(w[strategy], b) for w, b, _ in winners.values() if strategy in w]
+        if len(selected) != len(DATASET_REGISTRY):
+            missing.append(f"{strategy.upper()} ({len(selected)}/4)")
+            continue
+        score = mean(row["score"] for row, _ in selected)
+        changes = [mean(_gain(row[m], base[m]) for row, base in selected) for m in ("ndcg@10", "ilad", "ilmd")]
+        cells = [strategy.upper(), *([f"{score:.3f}"] if floor else []), *[f"{v:+.2f}%" for v in changes]]
+        ranked.append((score if floor else changes[0], cells))
+    headers = ["Strategy", *(["Diversity Score"] if floor else []), "nDCG@10 Δ", "ILAD Δ", "ILMD Δ"]
+    result = _table(headers, [cells for _, cells in sorted(ranked, reverse=True)])
+    if missing:
+        result += "\n\nOutside the four-dataset ranking: " + ", ".join(missing) + "."
+    return result
 
 
-def _select_best_point(
-    feasible: list[dict],
-    rank_by_ndcg: bool,
-    ilad_baseline: float,
-    ilad_range: float,
-    ilmd_baseline: float,
-    ilmd_range: float,
-) -> dict:
-    """Select the best point based on ranking mode."""
-    if rank_by_ndcg:
-        return max(feasible, key=lambda p: (p["ndcg"], -p["lambda"]))
-    else:
-        return max(
-            feasible,
-            key=lambda p: (
-                _compute_combined_score_2way(p, ilad_baseline, ilad_range, ilmd_baseline, ilmd_range),
-                p["ndcg"],
-                -p["lambda"],
-            ),
+def _smmr_details(winners: dict, datasets: dict, floor: float | None) -> str:
+    rows = []
+    for name in DATASET_REGISTRY:
+        if name not in winners:
+            rows.append([NAMES[name], "Incomplete", "—", "—", "—", "—", "—"])
+            continue
+        selected, base, maxima = winners[name]
+        fixed = next((p for p in datasets[name] if _key(p) == ("smmr", 0.5, 0.001, 4.0)), None)
+        best = selected.get("smmr")
+        label = (
+            f"{best.get('scale_factor', 4):g} / {best['temperature']:g} / {best['diversity']:g}"
+            if best
+            else ("Below floor" if fixed else "Incomplete")
         )
 
+        def metrics(point: dict | None) -> list[str]:
+            if point is None:
+                return ["—", "—"]
+            return [f"{point['ndcg@10']:.5f}", f"{_score(point, base, maxima):.3f}"]
 
-def _compute_strategy_scorecard(
-    all_data: list[dict], relevance_floor: float | None = None, rank_by_ndcg: bool = False
-) -> dict[str, dict[str, float]]:
-    """Compute per-strategy aggregate scores across all datasets."""
-    datasets = sorted(set(p["dataset"] for p in all_data))
-
-    accumulators: dict[str, dict[str, list[float]]] = {
-        s: {
-            "scores": [],
-            "ilads": [],
-            "ilmds": [],
-            "ilad_pct": [],
-            "ilmd_pct": [],
-            "ndcg_ret": [],
-            "ndcg_gain": [],
-            "lambdas": [],
-        }
-        for s in STRATEGIES
-    }
-
-    for dataset in datasets:
-        dataset_points = [p for p in all_data if p["dataset"] == dataset]
-        bounds = _get_dataset_baseline_and_bounds(dataset_points)
-        if bounds is None:
-            continue
-
-        baseline_ndcg = bounds[0]
-        ndcg_floor = relevance_floor * baseline_ndcg if relevance_floor else 0
-        feasible_all = [p for p in dataset_points if p["ndcg"] >= ndcg_floor] if relevance_floor else dataset_points
-
-        if not feasible_all:
-            continue
-
-        norm_bounds = _get_bounds_for_dataset(dataset_points, feasible_all, relevance_floor, rank_by_ndcg)
-        if norm_bounds is None:
-            continue
-
-        ilad_baseline, ilad_range, ilmd_baseline, ilmd_range = norm_bounds
-
-        for strategy in STRATEGIES:
-            strategy_points = [p for p in dataset_points if p["strategy"] == strategy]
-            feasible = [p for p in strategy_points if p["ndcg"] >= ndcg_floor] if relevance_floor else strategy_points
-
-            if not feasible:
-                continue
-
-            best_point = _select_best_point(
-                feasible, rank_by_ndcg, ilad_baseline, ilad_range, ilmd_baseline, ilmd_range
-            )
-            _update_accumulator(
-                accumulators[strategy], best_point, baseline_ndcg, ilad_baseline, ilad_range, ilmd_baseline, ilmd_range
-            )
-
-    scorecard: dict[str, dict[str, float]] = {}
-    for strategy, acc in accumulators.items():
-        if acc["scores"]:
-            scorecard[strategy] = {
-                "diversity_score": sum(acc["scores"]) / len(acc["scores"]),
-                "ilad_at_best": sum(acc["ilads"]) / len(acc["ilads"]),
-                "ilmd_at_best": sum(acc["ilmds"]) / len(acc["ilmds"]),
-                "ilad_pct_gain": sum(acc["ilad_pct"]) / len(acc["ilad_pct"]) if acc["ilad_pct"] else 0.0,
-                "ilmd_pct_gain": sum(acc["ilmd_pct"]) / len(acc["ilmd_pct"]) if acc["ilmd_pct"] else 0.0,
-                "ndcg_retention": sum(acc["ndcg_ret"]) / len(acc["ndcg_ret"]),
-                "ndcg_pct_gain": sum(acc["ndcg_gain"]) / len(acc["ndcg_gain"]),
-                "typical_diversity": sum(acc["lambdas"]) / len(acc["lambdas"]),
-            }
-
-    return scorecard
+        passes = (
+            "—" if fixed is None or floor is None else ("yes" if fixed["ndcg@10"] >= floor * base["ndcg@10"] else "no")
+        )
+        rows.append([NAMES[name], label, *metrics(best), *metrics(fixed), passes])
+    return _table(
+        [
+            "Dataset",
+            "Selected factor / T / diversity",
+            "nDCG@10",
+            "Score",
+            "Default nDCG@10",
+            "Default score",
+            "Default meets floor",
+        ],
+        rows,
+    )
 
 
-def _compute_sweet_spots(all_data: list[dict]) -> dict[str, dict[str, float]]:
-    """
-    Find the optimal operating point (sweet spot) for each strategy.
-
-    The sweet spot maximizes combined diversity while nDCG is at or above baseline.
-    This shows the "free lunch" region where you get diversity without losing relevance.
-    """
-    datasets = sorted(set(p["dataset"] for p in all_data))
-    strategy_sweet_spots: dict[str, list[dict]] = {s: [] for s in STRATEGIES}
-
-    for dataset in datasets:
-        dataset_points = [p for p in all_data if p["dataset"] == dataset]
-        bounds = _get_dataset_baseline_and_bounds(dataset_points)
-        if bounds is None:
-            continue
-
-        baseline_ndcg, ilad_baseline, ilad_max, ilmd_baseline, ilmd_max = bounds
-        ilad_range = ilad_max - ilad_baseline
-        ilmd_range = ilmd_max - ilmd_baseline
-
-        def combined_diversity(point: dict) -> float:
-            ilad_gain = max(0.0, min(1.0, (point["ilad"] - ilad_baseline) / ilad_range))
-            ilmd_gain = max(0.0, min(1.0, (point["ilmd"] - ilmd_baseline) / ilmd_range))
-            return (ilad_gain * ilmd_gain) ** 0.5
-
-        for strategy in STRATEGIES:
-            strategy_points = [p for p in dataset_points if p["strategy"] == strategy]
-            # Find points where nDCG >= baseline (no loss or gain)
-            no_loss = [p for p in strategy_points if p["ndcg"] >= baseline_ndcg]
-
-            if no_loss:
-                # Find point with best diversity that doesn't lose relevance
-                best = max(no_loss, key=lambda p: (combined_diversity(p), p["ndcg"], -p["lambda"]))
-                strategy_sweet_spots[strategy].append(
-                    {
-                        "lambda": best["lambda"],
-                        "ndcg_gain": (best["ndcg"] / baseline_ndcg - 1) * 100,
-                        "ilad": best["ilad"],
-                        "ilmd": best["ilmd"],
-                        "ilad_gain": (best["ilad"] - ilad_baseline) / ilad_baseline * 100 if ilad_baseline > 0 else 0,
-                        "ilmd_gain": (best["ilmd"] - ilmd_baseline) / ilmd_baseline * 100 if ilmd_baseline > 0 else 0,
-                    }
-                )
-
-    # Aggregate across datasets
-    sweet_spots: dict[str, dict[str, float]] = {}
-    for strategy in STRATEGIES:
-        spots = strategy_sweet_spots[strategy]
-        if spots:
-            sweet_spots[strategy] = {
-                "typical_diversity": sum(s["lambda"] for s in spots) / len(spots),
-                "avg_ndcg_gain": sum(s["ndcg_gain"] for s in spots) / len(spots),
-                "avg_ilad": sum(s["ilad"] for s in spots) / len(spots),
-                "avg_ilmd": sum(s["ilmd"] for s in spots) / len(spots),
-                "avg_ilad_gain": sum(s["ilad_gain"] for s in spots) / len(spots),
-                "avg_ilmd_gain": sum(s["ilmd_gain"] for s in spots) / len(spots),
-                "datasets_with_sweet_spot": float(len(spots)),
-            }
-
-    return sweet_spots
+COLORS = {"mmr": "#e74c3c", "msd": "#2ecc71", "dpp": "#3498db", "ssd": "#9b59b6", "smmr": "#b45c00"}
+MARKERS = {"mmr": "o", "msd": "s", "dpp": "^", "ssd": "D", "smmr": "P"}
 
 
 def generate_pareto_plot(all_data: list[dict], output_path: Path, diversity_metric: str = "ilad") -> None:
     """Generate Pareto frontier plot showing relevance vs diversity tradeoff."""
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+
+    sns.set_theme(style="whitegrid", palette="muted")
     fig, axes = plt.subplots(2, 2, figsize=(12, 10))
     axes = axes.flatten()
 
     datasets = sorted(set(point["dataset"] for point in all_data))
-    strategies = ["mmr", "msd", "dpp", "ssd"]
-    colors = {"mmr": "#e74c3c", "msd": "#2ecc71", "dpp": "#3498db", "ssd": "#9b59b6"}
+    strategies = STRATEGIES
 
     name_map = {
         "ml-32m": "MovieLens-32M",
@@ -411,65 +159,43 @@ def generate_pareto_plot(all_data: list[dict], output_path: Path, diversity_metr
 
     metric_label = "ILAD (Avg Diversity)" if diversity_metric == "ilad" else "ILMD (Min Diversity)"
 
-    markers = {"mmr": "o", "msd": "s", "dpp": "^", "ssd": "D"}
-
-    # Get best operating points for each dataset (use default 95% floor)
-    budgeted_scores_95 = _compute_relevance_budgeted_scores(all_data, relevance_floor=0.95)
-    budgeted_scores_99 = _compute_relevance_budgeted_scores(all_data, relevance_floor=0.99)
-
     for ax, dataset in zip(axes, datasets):
+        points = [
+            p
+            for p in all_data
+            if p["dataset"] == dataset
+            and (p["strategy"] != "smmr" or (p.get("scale_factor") == 1.5 and p.get("temperature") == 0.01))
+        ]
         for strategy in strategies:
-            strategy_points = [p for p in all_data if p["dataset"] == dataset and p["strategy"] == strategy]
-            strategy_points = sorted(strategy_points, key=lambda x: x["lambda"])
+            strategy_points = [p for p in points if p["strategy"] == strategy]
+            strategy_points = sorted(strategy_points, key=lambda x: x["diversity"])
 
             if strategy_points:
                 x_vals = [p[diversity_metric] for p in strategy_points]
-                y_vals = [p["ndcg"] for p in strategy_points]
+                y_vals = [p["ndcg@10"] for p in strategy_points]
                 ax.plot(
                     x_vals,
                     y_vals,
-                    color=colors[strategy],
-                    marker=markers[strategy],
+                    color=COLORS[strategy],
+                    marker=MARKERS[strategy],
+                    linestyle="--" if strategy == "smmr" else "-",
                     label=strategy.upper(),
                     markersize=7,
                     linewidth=2.5,
                     alpha=0.8,
                 )
 
-        # Add stars for best operating points at both floors
-        goal_key = "max_ilad" if diversity_metric == "ilad" else "max_ilmd"
-
-        # Filled star for 95% floor
-        if dataset in budgeted_scores_95:
-            best = budgeted_scores_95[dataset].get(goal_key)
-            if best:
-                x_star = best["ilad"] if diversity_metric == "ilad" else best["ilmd"]
-                y_star = best["ndcg"]
-                strategy = str(best["strategy"])
+        baseline = next((p for p in points if p["strategy"] == "mmr" and p["diversity"] == 0), None)
+        if baseline:
+            for floor, marker, size in ((0.95, "*", 200), (0.99, "D", 100)):
+                feasible = [p for p in points if p["ndcg@10"] >= floor * baseline["ndcg@10"]]
+                best = max(feasible, key=lambda p: (p[diversity_metric], p["ndcg@10"], -p["diversity"]))
                 ax.scatter(
-                    [x_star],
-                    [y_star],
-                    marker="*",
-                    s=200,
-                    c=colors[strategy],
-                    edgecolors="black",
-                    linewidths=1,
-                    zorder=10,
-                )
-
-        # Diamond for 99% floor
-        if dataset in budgeted_scores_99:
-            best = budgeted_scores_99[dataset].get(goal_key)
-            if best:
-                x_diamond = best["ilad"] if diversity_metric == "ilad" else best["ilmd"]
-                y_diamond = best["ndcg"]
-                strategy = str(best["strategy"])
-                ax.scatter(
-                    [x_diamond],
-                    [y_diamond],
-                    marker="D",
-                    s=100,
-                    c=colors[strategy],
+                    best[diversity_metric],
+                    best["ndcg@10"],
+                    marker=marker,
+                    s=size,
+                    c=COLORS[best["strategy"]],
                     edgecolors="black",
                     linewidths=1,
                     zorder=10,
@@ -496,14 +222,17 @@ def generate_pareto_plot(all_data: list[dict], output_path: Path, diversity_metr
 
 def generate_latency_plot(output_path: Path) -> None:
     """Generate latency scaling plot using synthetic benchmark."""
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+
+    sns.set_theme(style="whitegrid", palette="muted")
     logger.info("Running synthetic latency benchmark...")
     results = run_latency_benchmark()
+    output_path.with_suffix(".json").write_text(json.dumps(results, indent=2) + "\n")
 
     fig, ax = plt.subplots(figsize=(10, 6))
 
-    strategies = ["mmr", "msd", "dpp", "ssd"]
-    colors = {"mmr": "#e74c3c", "msd": "#2ecc71", "dpp": "#3498db", "ssd": "#9b59b6"}
-    markers = {"mmr": "o", "msd": "s", "dpp": "^", "ssd": "D"}
+    strategies = STRATEGIES
 
     for strategy in strategies:
         points = [r for r in results if r["strategy"] == strategy]
@@ -515,8 +244,9 @@ def generate_latency_plot(output_path: Path) -> None:
         ax.plot(
             x_vals,
             y_vals,
-            color=colors[strategy],
-            marker=markers[strategy],
+            color=COLORS[strategy],
+            marker=MARKERS[strategy],
+            linestyle="--" if strategy == "smmr" else "-",
             label=strategy.upper(),
             markersize=8,
             linewidth=2.5,
@@ -534,223 +264,227 @@ def generate_latency_plot(output_path: Path) -> None:
     plt.close()
 
 
-def _log_per_strategy_diversity_tables(all_data: list[dict]) -> None:
-    """Log per-strategy tables showing metrics across diversity values (averaged over datasets)."""
-    datasets = sorted(set(p["dataset"] for p in all_data))
-    lambda_values = sorted(set(p["lambda"] for p in all_data))
+def plot_shortlist_latency(measurements: dict, output: Path) -> None:
+    """Plot paired MMR/SMMR medians and their ratio for each measured shortlist size."""
+    import matplotlib.pyplot as plt
 
-    logger.info("\n=== Per-Strategy Diversity Sweep (Averaged Across Datasets) ===")
-
-    for strategy in STRATEGIES:
-        logger.info(f"\n#### {strategy.upper()}")
-        logger.info("")
-        logger.info("| `diversity` | nDCG Retention | ILAD | ILMD |")
-        logger.info("|:-----------:|:--------------:|:----:|:----:|")
-
-        for lam in lambda_values:
-            ndcg_rets = []
-            ilads = []
-            ilmds = []
-            ilad_pct_gains = []
-            ilmd_pct_gains = []
-
-            for dataset in datasets:
-                dataset_points = [p for p in all_data if p["dataset"] == dataset]
-                bounds = _get_dataset_baseline_and_bounds(dataset_points)
-                if bounds is None:
-                    continue
-
-                baseline_ndcg, ilad_baseline, _, ilmd_baseline, _ = bounds
-
-                # Find point for this strategy/lambda
-                point = next(
-                    (p for p in dataset_points if p["strategy"] == strategy and p["lambda"] == lam),
-                    None,
-                )
-                if point is None:
-                    continue
-
-                ndcg_rets.append(point["ndcg"] / baseline_ndcg if baseline_ndcg > 0 else 0)
-                ilads.append(point["ilad"])
-                ilmds.append(point["ilmd"])
-
-                if ilad_baseline > 0:
-                    ilad_pct_gains.append((point["ilad"] - ilad_baseline) / ilad_baseline * 100)
-                if ilmd_baseline > 0:
-                    ilmd_pct_gains.append((point["ilmd"] - ilmd_baseline) / ilmd_baseline * 100)
-
-            if ndcg_rets:
-                avg_ndcg_ret = sum(ndcg_rets) / len(ndcg_rets)
-                avg_ilad = sum(ilads) / len(ilads)
-                avg_ilmd = sum(ilmds) / len(ilmds)
-                avg_ilad_gain = sum(ilad_pct_gains) / len(ilad_pct_gains) if ilad_pct_gains else 0
-                avg_ilmd_gain = sum(ilmd_pct_gains) / len(ilmd_pct_gains) if ilmd_pct_gains else 0
-
-                logger.info(
-                    f"| {lam:.1f}         | {avg_ndcg_ret:.1%}          | "
-                    f"{avg_ilad:.2f} (+{avg_ilad_gain:.0f}%) | "
-                    f"{avg_ilmd:.2f} (+{avg_ilmd_gain:.0f}%) |"
-                )
+    rows = measurements["rows"]
+    sizes = sorted({row["candidates"] for row in rows})
+    maxima = max(max(row["median_ms"].values()) for row in rows)
+    with plt.style.context("default"):
+        fig, axes = plt.subplots(1, len(sizes), figsize=(11, 4.8), sharey=True, squeeze=False)
+        for ax, size in zip(axes[0], sizes):
+            group = sorted((row for row in rows if row["candidates"] == size), key=lambda row: row["k"])
+            for method, offset, color in (("MMR", -0.18, "#3D5385"), ("SMMR", 0.18, "#33A28D")):
+                times = [row["median_ms"][method] for row in group]
+                bars = ax.bar([i + offset for i in range(len(group))], times, 0.34, color=color, label=method)
+                ax.bar_label(bars, fmt="%.1f", padding=3, fontsize=9)
+            ratios = [row["median_ms"]["MMR"] / row["median_ms"]["SMMR"] for row in group]
+            ax.set_xticks(range(len(group)), [f"k = {row['k']:,}\n{ratio:.2f}×" for row, ratio in zip(group, ratios)])
+            ax.set_title(f"{size:,} candidates", loc="left")
+            ax.set_ylim(0, maxima * 1.17)
+            ax.set_axisbelow(True)
+            ax.grid(axis="y", alpha=0.2)
+            ax.spines[["top", "right"]].set_visible(False)
+        axes[0, 0].set_ylabel("Median reranking time (ms)")
+        fig.suptitle(
+            f"MMR and SMMR latency by shortlist size (scale factor {measurements['scale_factor']:g})",
+            x=0.075,
+            ha="left",
+            fontweight="bold",
+        )
+        fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="upper right", ncol=2, frameon=False)
+        fig.text(0.075, 0.035, "Speedup below each k = MMR time / SMMR time. Values above 1× favor SMMR.", fontsize=9)
+        fig.subplots_adjust(left=0.075, right=0.985, top=0.82, bottom=0.18, wspace=0.12)
+        fig.savefig(output, dpi=160, bbox_inches="tight", facecolor="white")
+        plt.close(fig)
 
 
-def _log_per_dataset_configs(recommendations: dict, floor_pct: int) -> None:
-    """Log per-dataset config table."""
-    name_map = {
-        "ml-32m": "MovieLens-32M",
-        "lastfm": "Last.FM",
-        "amazon-video-games": "Amazon Video Games",
-        "goodreads": "Goodreads",
-    }
-
-    logger.info(f"\nBest configs per dataset (maintaining ≥{floor_pct}% baseline relevance):")
-    logger.info("| Dataset | Goal | Strategy | λ | nDCG vs Base | ILAD | ILMD |")
-    logger.info("|---------|------|----------|---|--------------|------|------|")
-
-    for dataset, goals in recommendations.items():
-        display_name = name_map.get(dataset, dataset)[:16]
-        for goal, config in goals.items():
-            if goal == "best_3way":
-                continue
-            goal_display = {"max_ilad": "Max ILAD", "max_ilmd": "Max ILMD", "best_combined": "Best Overall"}[goal]
-            strategy_name = str(config["strategy"]).upper()
-            logger.info(
-                f"| {display_name:16} | {goal_display:12} | {strategy_name:8} | "
-                f"{config['lambda']:.1f} | {config['ndcg_vs_baseline']:.1%} | "
-                f"{config['ilad']:.3f} | {config['ilmd']:.3f} |"
-            )
+def update_shortlist_timing_table(readme: Path, measurements: dict) -> None:
+    """Keep the numeric table below the shortlist plot in sync with its measurements."""
+    header = "| Candidates | Items selected | MMR (ms) | SMMR (ms) | MMR / SMMR |"
+    lines = [header, "| ---: | ---: | ---: | ---: | ---: |"]
+    for row in measurements["rows"]:
+        mmr, smmr = row["median_ms"]["MMR"], row["median_ms"]["SMMR"]
+        lines.append(f"| {row['candidates']:,} | {row['k']:,} | {mmr:.2f} | {smmr:.2f} | {mmr / smmr:.2f}× |")
+    start, end = "<!-- shortlist-timings -->", "<!-- /shortlist-timings -->"
+    before, table = readme.read_text().split(start, 1)
+    _, after = table.split(end, 1)
+    readme.write_text(before + start + "\n" + "\n".join(lines) + "\n" + end + after)
 
 
-def _log_scorecard_table(
-    scorecard: dict[str, dict[str, float]], title: str, rank_by_ndcg: bool = False
-) -> list[tuple[str, dict]]:
-    """Log scorecard table and return sorted strategies."""
-    logger.info(f"\n=== {title} ===")
+def overlay_published_latency(raw: bytes, measurements: dict, output: Path) -> None:
+    """Add the SMMR series to the archived figure, whose underlying timings were never published."""
+    import hashlib
+    from io import BytesIO
 
-    if rank_by_ndcg:
-        logger.info("| Strategy | nDCG Δ | ILAD (+%) | ILMD (+%) | `diversity` |")
-        logger.info("|----------|:------:|:---------:|:---------:|:-----------:|")
-        sort_key = lambda x: x[1]["ndcg_pct_gain"]
-    else:
-        logger.info("| Strategy | Diversity Score | nDCG Δ | ILAD (+%) | ILMD (+%) | `diversity` |")
-        logger.info("|----------|:---------------:|:------:|:---------:|:---------:|:-----------:|")
-        sort_key = lambda x: x[1]["diversity_score"]
+    import matplotlib.pyplot as plt
+    from PIL import Image
 
-    sorted_strategies = sorted(scorecard.items(), key=sort_key, reverse=True)
-
-    for strategy, scores in sorted_strategies:
-        ndcg_delta = scores["ndcg_pct_gain"]
-        ndcg_str = f"+{ndcg_delta:.1f}%" if ndcg_delta >= 0 else f"{ndcg_delta:.1f}%"
-
-        if rank_by_ndcg:
-            logger.info(
-                f"| **{strategy.upper()}** | {ndcg_str} | "
-                f"{scores['ilad_at_best']:.2f} (+{scores['ilad_pct_gain']:.0f}%) | "
-                f"{scores['ilmd_at_best']:.2f} (+{scores['ilmd_pct_gain']:.0f}%) | "
-                f"{scores['typical_diversity']:.1f} |"
-            )
-        else:
-            logger.info(
-                f"| **{strategy.upper()}** | {scores['diversity_score']:.3f} | "
-                f"{ndcg_str} | "
-                f"{scores['ilad_at_best']:.2f} (+{scores['ilad_pct_gain']:.0f}%) | "
-                f"{scores['ilmd_at_best']:.2f} (+{scores['ilmd_pct_gain']:.0f}%) | "
-                f"{scores['typical_diversity']:.1f} |"
-            )
-
-    return sorted_strategies
-
-
-def _log_per_floor_analysis(all_data: list[dict], floor: float) -> None:
-    """Log analysis for a single relevance floor (diversity leaderboard)."""
-    floor_pct = int(floor * 100)
-
-    # Diversity leaderboard: maximize diversity under floor constraint
-    scorecard = _compute_strategy_scorecard(all_data, relevance_floor=floor, rank_by_ndcg=False)
-    title = f"Diversity Leaderboard (≥{floor_pct}% baseline nDCG)"
-    sorted_strategies = _log_scorecard_table(scorecard, title, rank_by_ndcg=False)
-
-    if sorted_strategies:
-        best_strategy = sorted_strategies[0][0].upper()
-        best_scores = sorted_strategies[0][1]
-        logger.info(f"\nBest diversity under {floor_pct}% floor: {best_strategy}")
-        logger.info(f"  Diversity score: {best_scores['diversity_score']:.3f}")
-        logger.info(f"  nDCG: {'+' if best_scores['ndcg_pct_gain'] >= 0 else ''}{best_scores['ndcg_pct_gain']:.1f}%")
-        logger.info(f"  ILAD: +{best_scores['ilad_pct_gain']:.0f}%")
-        logger.info(f"  ILMD: +{best_scores['ilmd_pct_gain']:.0f}%")
+    if hashlib.sha256(raw).hexdigest() != measurements["reference_png_sha256"]:
+        raise ValueError("Expected the original Pyversity latency.png from commit a7013e1")
+    original = Image.open(BytesIO(raw)).convert("RGBA")
+    width, height = original.size
+    points = [p for p in measurements["results"] if p["n_candidates"] <= 5000]
+    # The labeled ticks in this specific raster span x=0..5000 and y=0..5 ms.
+    xs = [112.5 + (1395.5 - 112.5) * p["n_candidates"] / 5000 for p in points]
+    ys = [764.5 - (764.5 - 161.5) * p["latency_ms"] / 5 for p in points]
+    if not all(46 < y < 789 for y in ys):
+        raise ValueError(
+            "SMMR measurements exceed the archived latency axis. Use a fresh --output-dir for a rescaled figure."
+        )
+    with plt.rc_context({"font.family": "sans-serif", "font.sans-serif": ["Arial", "DejaVu Sans"]}):
+        fig = plt.figure(figsize=(width / 150, height / 150), dpi=150, frameon=False)
+        ax = fig.add_axes((0, 0, 1, 1), xlim=(0, width), ylim=(height, 0))
+        ax.set_axis_off()
+        (line,) = ax.plot(
+            xs, ys, color=COLORS["smmr"], linestyle="--", marker=MARKERS["smmr"], markersize=8, linewidth=2.5, alpha=0.8
+        )
+        # A separate fifth legend entry leaves all four archived labels intact.
+        ax.legend(
+            [line],
+            ["SMMR (separate run)"],
+            loc="upper left",
+            bbox_to_anchor=(84 / width, 1 - 192 / height),
+            borderaxespad=0,
+            fontsize=10,
+            frameon=True,
+            facecolor="white",
+            edgecolor="#cccccc",
+        )
+        overlay = BytesIO()
+        fig.savefig(overlay, format="png", dpi=150, transparent=True)
+        plt.close(fig)
+    composite = Image.alpha_composite(original, Image.open(overlay).convert("RGBA"))
+    composite.save(output)
 
 
-def _log_relevance_budgeted_analysis(all_data: list[dict]) -> None:
-    """Log the three main tables: accuracy leaderboard + two diversity leaderboards."""
-    # Table 1: Accuracy leaderboard (best nDCG, no constraints)
-    logger.info("\n" + "=" * 60)
-    logger.info("TABLE 1: ACCURACY LEADERBOARD")
-    logger.info("Best nDCG per strategy (selecting λ that maximizes nDCG)")
-    logger.info("=" * 60)
-
-    accuracy_scorecard = _compute_strategy_scorecard(all_data, relevance_floor=None, rank_by_ndcg=True)
-    _log_scorecard_table(accuracy_scorecard, "Best Relevance (Accuracy)", rank_by_ndcg=True)
-
-    # Table 2 & 3: Diversity leaderboards under floor constraints
-    for floor in RELEVANCE_FLOORS:
-        floor_pct = int(floor * 100)
-        logger.info("\n" + "=" * 60)
-        logger.info(f"TABLE {RELEVANCE_FLOORS.index(floor) + 2}: DIVERSITY LEADERBOARD (≥{floor_pct}% nDCG)")
-        logger.info(f"Best diversity per strategy under ≥{floor_pct}% baseline relevance")
-        logger.info("Ranked by geometric mean of normalized ILAD/ILMD gains")
-        logger.info("Uses feasible-max normalization for fair comparison")
-        logger.info("=" * 60)
-
-        _log_per_floor_analysis(all_data, floor)
-
-    # Per-strategy diversity sweep tables (for detailed results)
-    _log_per_strategy_diversity_tables(all_data)
+def _report_points(path: Path) -> tuple[list[dict], list[dict]]:
+    """Use paired splits for the tables and retain archived baseline curves on the published plots."""
+    if not path.is_file():
+        return [], []
+    data = _read_result(path)
+    if data["config"]["seed"] != CONFIG.seed or data["config"]["k"] != CONFIG.k:
+        raise ValueError(f"{path.stem}: expected split seeds 42–51 and k=10")
+    points = _dataset_points(data)
+    if not any(_key(p) == ("mmr", 0.0, None, None) for p in points):
+        return [], []
+    if "published_baselines" in data:
+        return points, data["published_baselines"] + [p for p in points if p["strategy"] == "smmr"]
+    return points, points
 
 
-def generate_report(results_dir: Path) -> None:
-    """Generate plots from JSON results. Main findings are in benchmarks/README.md."""
-    results = []
-    for json_path in results_dir.glob("*.json"):
-        with open(json_path) as f:
-            results.append(json.load(f))
-
-    if not results:
-        logger.warning("No results found.")
+def generate_report(results_dir: Path, *, latency_reference: Path | None = None) -> None:
+    """Write all three leaderboards and both trade-off plots from split-level measurements."""
+    shortlist_path = results_dir / "shortlist-latency.json"
+    if shortlist_path.is_file():
+        plot_shortlist_latency(json.loads(shortlist_path.read_text()), shortlist_path.with_suffix(".png"))
+    datasets = {}
+    plot_points: list[dict] = []
+    for name in DATASET_REGISTRY:
+        points, curves = _report_points(results_dir / f"{name}.json")
+        if points:
+            datasets[name] = points
+            plot_points.extend(dict(row, dataset=name) for row in curves)
+    if not datasets:
+        logger.warning("No complete benchmark baseline found in %s", results_dir)
         return
+    sections = [
+        "# Recommendation benchmarks",
+        "We used the same 10 splits (seeds 42–51) for tuning and evaluation. "
+        "For each dataset we averaged each setting over the 10 splits before picking the best "
+        "of 117 settings for SMMR and 11 for each other method. Each dataset counts equally.",
+        "Gains are relative to MMR at `diversity=0`. We normalize ILAD and ILMD gains using the best "
+        "values from MMR, MSD, DPP and SSD at each relevance floor. "
+        "The SMMR defaults are `temperature=0.001`, `scale_factor=4` and `diversity=0.5`.",
+    ]
+    for name, floor in OBJECTIVES.items():
+        winners = {dataset: _select(points, floor, published=True) for dataset, points in datasets.items()}
+        sections.extend(
+            [f"## {name}", _summary(winners, floor), "### SMMR by dataset", _smmr_details(winners, datasets, floor)]
+        )
+    sections.append(
+        "The plots keep Pyversity's four original curves. "
+        "For SMMR, only `diversity` varies (`temperature=0.01`, `scale_factor=1.5`)."
+    )
+    for metric in ("ilad", "ilmd"):
+        file = f"pareto_{metric}.png"
+        generate_pareto_plot(plot_points, results_dir / file, metric)
+        sections.append(f"![nDCG@10 vs {metric.upper()}]({file})")
+    sections.append("## Full configuration grid")
+    for dataset, points in datasets.items():
+        rows = [
+            [
+                p["strategy"].upper(),
+                f"{p['temperature']:g}" if "temperature" in p else "—",
+                f"{p['scale_factor']:g}" if "scale_factor" in p else "—",
+                f"{p['diversity']:g}",
+                *[f"{p[m]:.5f}" for m in ("mrr", "ndcg@10", "ilad", "ilmd")],
+            ]
+            for p in points
+        ]
+        sweep = _table(["Strategy", "T", "Factor", "Diversity", "MRR", "nDCG@10", "ILAD", "ILMD"], rows)
+        sections.append(f"<details><summary>{NAMES[dataset]}</summary>\n\n{sweep}\n\n</details>")
+    (results_dir / "REPORT.md").write_text("\n\n".join(sections) + "\n")
+    if results_dir.resolve() == (Path(__file__).resolve().parents[1] / "results"):
+        readme = results_dir.parent / "README.md"
+        _update_published_tables(readme, datasets)
+    if latency_reference is not None:
+        measurements = json.loads((results_dir / "smmr" / "latency.json").read_text())
+        overlay_published_latency(latency_reference.read_bytes(), measurements, results_dir / "latency.png")
+    logger.info("Wrote %s", results_dir / "REPORT.md")
 
-    all_data: list[dict] = []
-    for dataset_result in results:
-        dataset = dataset_result["dataset"]
-        for run in dataset_result["results"]:
-            all_data.append(
-                {
-                    "dataset": dataset,
-                    "strategy": run["strategy"],
-                    "lambda": run["diversity"],
-                    "ndcg": run["ndcg@10"],
-                    "mrr": run["mrr"],
-                    "ilad": run["ilad"],
-                    "ilmd": run["ilmd"],
-                }
-            )
 
-    # Generate ILAD plot (average diversity)
-    pareto_ilad_path = results_dir / "pareto_ilad.png"
-    generate_pareto_plot(all_data, pareto_ilad_path, diversity_metric="ilad")
-    logger.debug(f"Saved: {pareto_ilad_path}")
+def _update_published_tables(readme: Path, datasets: dict) -> None:
+    """Insert just the SMMR row in each of the three original, ranked Markdown tables."""
+    import re
 
-    # Generate ILMD plot (minimum diversity)
-    pareto_ilmd_path = results_dir / "pareto_ilmd.png"
-    generate_pareto_plot(all_data, pareto_ilmd_path, diversity_metric="ilmd")
-    logger.debug(f"Saved: {pareto_ilmd_path}")
+    document = readme.read_text()
+    for number, floor in enumerate(OBJECTIVES.values(), 1):
+        chosen = []
+        for points in datasets.values():
+            winners, base, _ = _select(points, floor, published=True)
+            if "smmr" in winners:
+                chosen.append((winners["smmr"], base))
+        pattern = rf"(### Table {number}:.*?\n\n)(\|[^\n]*\n(?:\|[^\n]*\n)+)"
 
-    latency_path = results_dir / "latency.png"
-    generate_latency_plot(latency_path)
-    logger.debug(f"Saved: {latency_path}")
+        def add_row(match: re.Match[str]) -> str:
+            lines = [line for line in match[2].splitlines() if not line.startswith("| SMMR ")]
+            if len(chosen) == len(DATASET_REGISTRY):
+                changes = [mean(_gain(row[m], base[m]) for row, base in chosen) for m in ("ndcg@10", "ilad", "ilmd")]
+                score = mean(row["score"] for row, _ in chosen)
+                diversity = mean(row["diversity"] for row, _ in chosen)
+                cells = [
+                    "SMMR",
+                    *([f"{score:.3f}"] if floor else []),
+                    f"{changes[0]:+.1f}%",
+                    f"{changes[1]:+.0f}%",
+                    f"{changes[2]:+.0f}%",
+                    f"{diversity:.1f}",
+                ]
+                value = score if floor else changes[0]
+                pos = next(
+                    (i for i in range(2, len(lines)) if float(lines[i].split("|")[2].strip(" *%")) < value), len(lines)
+                )
+            else:
+                cells = ["SMMR", f"— ({len(chosen)}/{len(DATASET_REGISTRY)})", *(["—"] * (4 if floor else 3))]
+                pos = len(lines)
+            lines.insert(pos, "| " + " | ".join(cells) + " |")
+            return match[1] + "\n".join(lines) + "\n"
 
-    # Relevance-budgeted analysis
-    _log_relevance_budgeted_analysis(all_data)
+        document, count = re.subn(pattern, add_row, document, count=1, flags=re.DOTALL)
+        if count != 1:
+            raise ValueError(f"Could not locate published table {number} in {readme}")
+    readme.write_text(document)
 
-    # Per-strategy diversity sweep tables
-    _log_per_strategy_diversity_tables(all_data)
 
-    logger.info(f"\nReport generated: {results_dir}")
+def update_published_latency_row(readme: Path, measurements: dict) -> None:
+    """Refresh the SMMR cells in the original latency table."""
+    import re
+
+    timings = {r["n_candidates"]: r["latency_ms"] for r in measurements["results"]}
+    row = "| SMMR | " + " | ".join(f"~{timings[n]:.2f}ms" for n in (100, 1000, 10000)) + " |"
+    document, count = re.subn(r"(?m)^[|] SMMR [|] ~[^\n]*ms [|]$", row, readme.read_text(), count=1)
+    if count != 1:
+        raise ValueError(f"Missing original latency table SMMR row in {readme}")
+    readme.write_text(document)

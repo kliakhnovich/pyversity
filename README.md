@@ -73,7 +73,7 @@ The papers linked in [references](#references) provide more details on each stra
 | Strategy                              | What It Does                                                                                   | Time Complexity           | When to Use                                                                                    |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------- |
 | **MMR** (Maximal Marginal Relevance)  | Keeps the most relevant items while down-weighting those too similar to what's already picked. | **O(k · n · d)**          | Simple baseline. Fast, easy to implement, competitive results. Recommended `diversity`: 0.4–0.7 |
-| **SMMR** (Sampled Maximal Marginal Relevance) | Keeps the first result and samples the rest in growing batches using MMR scores. | **O(k · n · d + r · n log n)** for r sampling rounds | Refresh a ranking to expose different relevant items from the same candidate pool. |
+| [**SMMR**](https://doi.org/10.1145/3726302.3730250) (Sampled Maximal Marginal Relevance) | Picks the top item, then samples from the softmax of MMR scores in batches that grow geometrically. | MMR scoring with **O(log k)** iterations by default. [Timing vs. MMR](benchmarks/README.md#timing-vs-mmr) | Picking 1,000 out of 10,000 candidates or refreshing recommendations. Start with `diversity` in the [0.4–0.8 range](benchmarks/results/REPORT.md) and tune `temperature` first. |
 | **MSD** (Max Sum of Distances)        | Prefers items that are both relevant and far from *all* previous selections.                   | **O(k · n · d)**          | Best for maximum variety (ILAD), but may sacrifice relevance. Recommended `diversity`: 0.3–0.5 |
 | **DPP** (Determinantal Point Process) | Samples diverse yet relevant items using probabilistic "repulsion."                            | **O(k · n · d + n · k²)** | **Recommended default.** Best overall in benchmarks: highest accuracy and diversity. Recommended `diversity`: 0.5–0.8 |
 | **COVER** (Facility-Location)         | Ensures selected items collectively represent the full dataset's structure.                    | **O(k · n²)**             | Great for topic coverage or clustering scenarios, but slower for large `n`. |
@@ -81,16 +81,13 @@ The papers linked in [references](#references) provide more details on each stra
 
 Where **k** = number of items to select, **n** = number of candidates, **d** = embedding dimensionality.
 
-Use `strategy="smmr"` with the usual `diversity` argument. Pass `seed=42` to reproduce a ranking.
-The optional `temperature` (default 0.001) controls sampling in units of the MMR score. Raise it for more variation between refreshes. At positive temperatures, even `diversity=0` samples by relevance.
-The optional `scale_factor` (default 4) grows the total number selected each round (1, 4, 16, …).
-With `temperature=0` and `scale_factor=1`, SMMR reproduces greedy MMR.
-
 ## Benchmarks
 
-The published benchmarks compare MMR, MSD, DPP and SSD across 4 recommendation datasets. Full methodology and detailed results can be found in [`benchmarks`](benchmarks/).
+The [benchmarks](benchmarks/README.md#main-results) compare MMR, MSD, DPP, SSD and SMMR across four recommendation datasets.
 
 DPP is the clear winner: it boosts ILAD/ILMD by 26-44% and 54-86% respectively while improving relevance by 1.8-3.1%. Use `diversity=0.5-0.8` for best overall results.
+
+With [10,000 or 20,000 candidates](benchmarks/README.md#timing-vs-mmr), MMR was faster for the top 10. SMMR was faster for the top 100, 200 and 1,000.
 
 ## Motivation
 
@@ -241,6 +238,32 @@ result = diversify(
 )
 ```
 
+</details>
+
+<details>
+<summary><b>Recommendation Shortlists</b> — Refresh recommendations with SMMR</summary>
+<br>
+
+Suppose your ranker can score 1,000 of the 10,000 items you retrieved. On refresh, you can sample a new shortlist without fetching more candidates.
+
+```python
+import numpy as np
+from pyversity import Strategy, diversify
+
+rng = np.random.default_rng(42)
+embeddings = rng.standard_normal((10_000, 64), dtype=np.float32)
+scores = rng.random(10_000, dtype=np.float32)
+
+shortlist = diversify(embeddings, scores, k=1_000, strategy=Strategy.SMMR, temperature=0.1)
+refreshed = diversify(embeddings, scores, k=1_000, strategy=Strategy.SMMR, temperature=0.1)
+new_items = np.setdiff1d(refreshed.indices, shortlist.indices)
+```
+
+Keep your MMR `diversity` setting for variety within each list. To change more items between refreshes, raise `temperature` (default 0.001). Pass the same `seed` to repeat a draw.
+
+At `diversity=0`, SMMR still samples by relevance if `temperature` is positive. Set `temperature=0` and `scale_factor=1` to reproduce greedy MMR.
+
+For multiple queries at once, the [separate PyTorch implementation](https://github.com/kliakhnovich/smmr/blob/367bf77f7168623108f2eab40790fb9656ddad6a/production_ready/example.py) can rerank a batch of lists on a GPU.
 </details>
 
 <details> <summary><b>Advanced Usage</b> — Customizing Strategies</summary> <br

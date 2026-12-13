@@ -33,25 +33,27 @@ def generate_embeddings(data: InteractionData, dim: int = 64, seed: int = 42) ->
 def compute_similarity_matrix(embeddings: NDArray[np.float32], top_k: int = 100) -> sparse.csr_matrix:
     """Compute sparse item-item similarity matrix (top-k per item)."""
     n_items = embeddings.shape[0]
-    similarity = embeddings @ embeddings.T
-
-    rows, cols, data = [], [], []
-    for item_idx in range(n_items):
-        sims = similarity[item_idx].copy()
-        sims[item_idx] = -np.inf  # Exclude self
-
-        if top_k < n_items - 1:
-            top_indices = np.argpartition(sims, -top_k)[-top_k:]
-        else:
-            top_indices = np.arange(n_items)[np.arange(n_items) != item_idx]
-
-        for neighbor_idx in top_indices:
-            if sims[neighbor_idx] > 0:
-                rows.append(item_idx)
-                cols.append(neighbor_idx)
-                data.append(sims[neighbor_idx])
-
-    return sparse.coo_matrix((data, (rows, cols)), shape=(n_items, n_items), dtype=np.float32).tocsr()
+    # Keep at most 256 dense rows in memory even for large catalogs.
+    width = min(top_k, n_items - 1)
+    indices = np.empty((n_items, width), dtype=np.int32)
+    values = np.empty((n_items, width), dtype=np.float32)
+    for start in range(0, n_items, 256):
+        block = embeddings[start : start + 256] @ embeddings.T
+        for offset, sims in enumerate(block):
+            item = start + offset
+            sims[item] = -np.inf
+            neighbors = (
+                np.argpartition(sims, -width)[-width:]
+                if width < n_items - 1
+                else np.flatnonzero(np.arange(n_items) != item)
+            )
+            indices[item] = neighbors
+            values[item] = np.maximum(0, sims[neighbors])
+    indptr = np.arange(n_items + 1, dtype=np.int64) * width
+    matrix = sparse.csr_matrix((values.ravel(), indices.ravel(), indptr), shape=(n_items, n_items))
+    matrix.eliminate_zeros()
+    matrix.sort_indices()  # Preserve the original COO-to-CSR ordering for retrieval ties.
+    return matrix
 
 
 def get_candidates(

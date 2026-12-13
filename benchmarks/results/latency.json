@@ -1,0 +1,182 @@
+[
+  {
+    "n_candidates": 100,
+    "strategy": "mmr",
+    "latency_ms": 0.10133300384040922,
+    "latency_std": 0.03805025613008617
+  },
+  {
+    "n_candidates": 100,
+    "strategy": "msd",
+    "latency_ms": 0.10114649921888486,
+    "latency_std": 0.0040693139359469265
+  },
+  {
+    "n_candidates": 100,
+    "strategy": "dpp",
+    "latency_ms": 0.12506249913712963,
+    "latency_std": 0.011981011606483481
+  },
+  {
+    "n_candidates": 100,
+    "strategy": "ssd",
+    "latency_ms": 0.38322900218190625,
+    "latency_std": 0.18517194540139392
+  },
+  {
+    "n_candidates": 100,
+    "strategy": "smmr",
+    "latency_ms": 0.09089550439966843,
+    "latency_std": 0.0306594746435022
+  },
+  {
+    "n_candidates": 250,
+    "strategy": "mmr",
+    "latency_ms": 0.127416496980004,
+    "latency_std": 0.004362661760704965
+  },
+  {
+    "n_candidates": 250,
+    "strategy": "msd",
+    "latency_ms": 0.1345209966530092,
+    "latency_std": 0.00719578734619408
+  },
+  {
+    "n_candidates": 250,
+    "strategy": "dpp",
+    "latency_ms": 0.1650420017540455,
+    "latency_std": 0.009588293789805429
+  },
+  {
+    "n_candidates": 250,
+    "strategy": "ssd",
+    "latency_ms": 0.554979000298772,
+    "latency_std": 0.039183445470438324
+  },
+  {
+    "n_candidates": 250,
+    "strategy": "smmr",
+    "latency_ms": 0.11458349763415754,
+    "latency_std": 0.04341360175792048
+  },
+  {
+    "n_candidates": 500,
+    "strategy": "mmr",
+    "latency_ms": 0.18979150627274066,
+    "latency_std": 0.008504742935636996
+  },
+  {
+    "n_candidates": 500,
+    "strategy": "msd",
+    "latency_ms": 0.19277100363979116,
+    "latency_std": 0.0010954501883264204
+  },
+  {
+    "n_candidates": 500,
+    "strategy": "dpp",
+    "latency_ms": 0.22225049906410277,
+    "latency_std": 0.01841490324301965
+  },
+  {
+    "n_candidates": 500,
+    "strategy": "ssd",
+    "latency_ms": 0.8941039995988831,
+    "latency_std": 0.10972666192585435
+  },
+  {
+    "n_candidates": 500,
+    "strategy": "smmr",
+    "latency_ms": 0.1813335038605146,
+    "latency_std": 0.0345415850598499
+  },
+  {
+    "n_candidates": 1000,
+    "strategy": "mmr",
+    "latency_ms": 0.30843699641991407,
+    "latency_std": 0.004480911601363322
+  },
+  {
+    "n_candidates": 1000,
+    "strategy": "msd",
+    "latency_ms": 0.3131044941255823,
+    "latency_std": 0.015790192023328507
+  },
+  {
+    "n_candidates": 1000,
+    "strategy": "dpp",
+    "latency_ms": 0.35981299879495054,
+    "latency_std": 0.010039123441499749
+  },
+  {
+    "n_candidates": 1000,
+    "strategy": "ssd",
+    "latency_ms": 1.6176665012608282,
+    "latency_std": 0.19385966319227124
+  },
+  {
+    "n_candidates": 1000,
+    "strategy": "smmr",
+    "latency_ms": 0.2895835059462115,
+    "latency_std": 0.03305929152618003
+  },
+  {
+    "n_candidates": 2000,
+    "strategy": "mmr",
+    "latency_ms": 0.5068335012765601,
+    "latency_std": 0.06244133144264704
+  },
+  {
+    "n_candidates": 2000,
+    "strategy": "msd",
+    "latency_ms": 0.5092085048090667,
+    "latency_std": 0.007982557387359035
+  },
+  {
+    "n_candidates": 2000,
+    "strategy": "dpp",
+    "latency_ms": 0.5565414976445027,
+    "latency_std": 0.04428687463123923
+  },
+  {
+    "n_candidates": 2000,
+    "strategy": "ssd",
+    "latency_ms": 3.0410415056394413,
+    "latency_std": 0.21180240984682464
+  },
+  {
+    "n_candidates": 2000,
+    "strategy": "smmr",
+    "latency_ms": 0.48683299974072725,
+    "latency_std": 0.046683298188303426
+  },
+  {
+    "n_candidates": 5000,
+    "strategy": "mmr",
+    "latency_ms": 1.1883330007549375,
+    "latency_std": 0.06974811490587364
+  },
+  {
+    "n_candidates": 5000,
+    "strategy": "msd",
+    "latency_ms": 1.1272289993939921,
+    "latency_std": 0.049899365010898235
+  },
+  {
+    "n_candidates": 5000,
+    "strategy": "dpp",
+    "latency_ms": 1.263104502868373,
+    "latency_std": 0.1082583318032819
+  },
+  {
+    "n_candidates": 5000,
+    "strategy": "ssd",
+    "latency_ms": 7.273729504959192,
+    "latency_std": 0.44029585753613876
+  },
+  {
+    "n_candidates": 5000,
+    "strategy": "smmr",
+    "latency_ms": 1.2826250022044405,
+    "latency_std": 0.1207645348861196
+  }
+]

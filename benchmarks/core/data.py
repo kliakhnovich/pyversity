@@ -7,7 +7,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from datasets import load_dataset as hf_load_dataset
 from numpy.typing import NDArray
 
 logger = logging.getLogger(__name__)
@@ -46,7 +45,7 @@ DATASET_REGISTRY: dict[str, DatasetInfo] = {
         path="benchmarks/data/lastfm",
         dataset_type=DatasetType.LASTFM,
         rating_threshold=1.0,
-        download_url="http://files.grouplens.org/datasets/hetrec2011/hetrec2011-lastfm-2k.zip",
+        download_url="https://files.grouplens.org/datasets/hetrec2011/hetrec2011-lastfm-2k.zip",
     ),
     "amazon-video-games": DatasetInfo(
         name="amazon-video-games",
@@ -92,7 +91,7 @@ def load_dataset(
 
     # Load based on type
     if info.dataset_type == DatasetType.HUGGINGFACE:
-        df = _load_huggingface(info.path.replace("hf://", ""))
+        df = _load_huggingface(info.path.replace("hf://", ""), Path("benchmarks/data") / info.name)
     elif info.dataset_type == DatasetType.MOVIELENS:
         df = _load_movielens(Path(info.path))
     elif info.dataset_type == DatasetType.LASTFM:
@@ -137,7 +136,11 @@ def load_dataset(
 
 def _load_movielens(path: Path) -> pd.DataFrame:
     """Load MovieLens dataset."""
-    df = pd.read_csv(path / "ratings.csv")
+    df = pd.read_csv(
+        path / "ratings.csv",
+        usecols=["userId", "movieId", "rating"],
+        dtype={"userId": "int32", "movieId": "int32", "rating": "float32"},
+    )
     return df.rename(columns={"userId": "user", "movieId": "item", "rating": "value"})[["user", "item", "value"]]
 
 
@@ -147,11 +150,20 @@ def _load_lastfm(path: Path) -> pd.DataFrame:
     return df.rename(columns={"userID": "user", "artistID": "item", "weight": "value"})[["user", "item", "value"]]
 
 
-def _load_huggingface(dataset_id: str) -> pd.DataFrame:
+def _load_huggingface(dataset_id: str, folder: Path) -> pd.DataFrame:
     """Load a dataset from HuggingFace Hub."""
     logger.debug(f"Loading from HuggingFace: {dataset_id}")
-    ds = hf_load_dataset(dataset_id, split="train")
-    df = ds.to_pandas()
+    files = {
+        "LoganKells/amazon_product_reviews_video_games": ("data.csv", ["reviewerID", "asin", "overall"]),
+        "qmaruf/goodreads-rating": ("goodreads_train.csv", ["user_id", "book_id", "rating"]),
+    }
+    filename, columns = files.get(dataset_id, ("", []))
+    if filename and (folder / filename).is_file():
+        df = pd.read_csv(folder / filename, usecols=columns)
+    else:
+        from datasets import load_dataset as hf_load_dataset
+
+        df = hf_load_dataset(dataset_id, split="train").to_pandas()
 
     # Amazon Video Games format
     if "reviewerID" in df.columns:

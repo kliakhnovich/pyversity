@@ -209,3 +209,6 @@ __marimo__/
 local
 
 .DS_Store
+
+/benchmarks/data/
+/benchmarks/results/.work/

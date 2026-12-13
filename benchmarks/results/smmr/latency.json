@@ -1,0 +1,57 @@
+{
+  "k": 10,
+  "embedding_dim": 256,
+  "diversity": 0.5,
+  "scale_factor": 1.5,
+  "temperature": 0.01,
+  "seed": 42,
+  "blas_threads": 1,
+  "runs": 10,
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "architecture": "arm64",
+  "results": [
+    {
+      "n_candidates": 100,
+      "strategy": "smmr",
+      "latency_ms": 0.15881250146776438,
+      "latency_std": 1.1501571206514156
+    },
+    {
+      "n_candidates": 250,
+      "strategy": "smmr",
+      "latency_ms": 0.1880209965747781,
+      "latency_std": 0.014575727361309875
+    },
+    {
+      "n_candidates": 500,
+      "strategy": "smmr",
+      "latency_ms": 0.31789600325282663,
+      "latency_std": 0.18568351965807062
+    },
+    {
+      "n_candidates": 1000,
+      "strategy": "smmr",
+      "latency_ms": 0.4469165069167502,
+      "latency_std": 0.01834907835472836
+    },
+    {
+      "n_candidates": 2000,
+      "strategy": "smmr",
+      "latency_ms": 0.8072920027188957,
+      "latency_std": 0.148780180960875
+    },
+    {
+      "n_candidates": 5000,
+      "strategy": "smmr",
+      "latency_ms": 1.9999580035801046,
+      "latency_std": 0.4096472718823698
+    },
+    {
+      "n_candidates": 10000,
+      "strategy": "smmr",
+      "latency_ms": 4.429562497534789,
+      "latency_std": 0.44695640088197663
+    }
+  ],
+  "reference_png_sha256": "34fa01519bbddd8e80b89a327cd0ce06f3d3c96c10bd947829194915c7d3b246"
+}

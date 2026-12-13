@@ -1,0 +1,63 @@
+{
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "numpy": "2.3.3",
+  "python": "3.11.8",
+  "seed": 42,
+  "embedding_dim": 64,
+  "warmups": 4,
+  "measured_calls_per_method": 20,
+  "diversity": 0.5,
+  "temperature": 0.1,
+  "scale_factor": 4,
+  "blas_threads": 1,
+  "rows": [
+    {
+      "candidates": 10000,
+      "k": 10,
+      "median_ms": {
+        "MMR": 1.1376455,
+        "SMMR": 1.437458
+      }
+    },
+    {
+      "candidates": 10000,
+      "k": 100,
+      "median_ms": {
+        "MMR": 8.498750000000001,
+        "SMMR": 2.629375
+      }
+    },
+    {
+      "candidates": 10000,
+      "k": 1000,
+      "median_ms": {
+        "MMR": 80.7223545,
+        "SMMR": 3.7661875
+      }
+    },
+    {
+      "candidates": 20000,
+      "k": 10,
+      "median_ms": {
+        "MMR": 2.1314585,
+        "SMMR": 2.4703545
+      }
+    },
+    {
+      "candidates": 20000,
+      "k": 100,
+      "median_ms": {
+        "MMR": 15.6577915,
+        "SMMR": 5.0242915
+      }
+    },
+    {
+      "candidates": 20000,
+      "k": 1000,
+      "median_ms": {
+        "MMR": 152.160937,
+        "SMMR": 7.1580414999999995
+      }
+    }
+  ]
+}

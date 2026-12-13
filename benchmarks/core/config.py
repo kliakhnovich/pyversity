@@ -27,10 +27,17 @@ class BenchmarkConfig:
     sample_users: int = 2000
 
     # Strategies
-    strategies: list[Strategy] = field(default_factory=lambda: [Strategy.MMR, Strategy.MSD, Strategy.DPP, Strategy.SSD])
+    strategies: list[Strategy] = field(
+        default_factory=lambda: [Strategy.MMR, Strategy.MSD, Strategy.DPP, Strategy.SSD, Strategy.SMMR]
+    )
     diversity_values: list[float] = field(
         default_factory=lambda: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
     )
+
+    temperatures: tuple[float, ...] = (0.001, 0.01, 0.1)
+
+    scale_factors: tuple[float, ...] = (1.5, 2.0, 4.0)
+    extra_smmr_diversities: tuple[float, ...] = ()
 
     # Output
     output_dir: Path = Path("benchmarks/results")

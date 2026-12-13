@@ -1,12 +1,6 @@
 # Pyversity Benchmarks
 
-Benchmarks for **MMR**, **MSD**, **DPP**, and **SSD** across 4 recommendation datasets.
-
-To compare **SMMR** with MMR on repeated requests, run
-`python -m benchmarks.compare_smmr /path/to/lastfm` with the benchmark dependencies installed.
-The directory should contain `user_artists.dat` from [HetRec 2011 Last.fm](https://grouplens.org/datasets/hetrec-2011/).
-The script holds out one artist per test user and measures nDCG@10, within-list diversity and distinct artists across five refreshes.
-For single-thread latency on macOS with Accelerate, set `VECLIB_MAXIMUM_THREADS=1` before starting Python.
+Benchmarks for **MMR**, **MSD**, **DPP**, **SSD**, and **SMMR** across 4 recommendation datasets.
 
 Each dataset uses a leave-one-out evaluation: one item per user is held out as the test set, embeddings
 are trained on the remaining interactions (preventing leakage), candidate items are generated, then
@@ -15,17 +9,16 @@ to answer: *(1) how much can diversification improve relevance? (2) what's the r
 
 Latency scaling is also measured for each strategy.
 
-> **Note:** COVER (coverage-based diversification) is not included because it optimizes a different
-> objective (topic/category coverage) and requires explicit item taxonomies not available in standard
-> collaborative filtering datasets.
-
 ## Table of Contents
 - [Main Results](#main-results)
 - [Plots](#plots)
 - [Latency](#latency)
+  - [Timing vs. MMR](#timing-vs-mmr)
 - [Detailed Results](#detailed-results)
 - [Methodology](#methodology)
 - [Usage](#usage)
+- [Ranking quality and shortlist overlap](#ranking-quality-and-shortlist-overlap)
+- [Refreshing the top 10](#refreshing-the-top-10)
 - [Citations](#citations)
 
 ## Main Results
@@ -48,9 +41,10 @@ Each strategy's best nDCG (selecting the `diversity` that maximizes relevance):
 | **DPP**  | **+3.1%** | +26% | +54% | 0.5 |
 | SSD      | +2.8% | +16% | +25% | 0.6 |
 | MMR      | +1.5% | +11% | +17% | 0.4 |
+| SMMR | +1.4% | +14% | +16% | 0.5 |
 | MSD      | +1.0% | +17% | +5% | 0.2 |
 
-*nDCG Δ and ILAD/ILMD show % change vs baseline (`diversity=0`). Results are macro-averages: the best `diversity` is found per strategy per dataset, then averaged. 10 runs per dataset.*
+*Gains are relative to MMR at `diversity=0`. We average each setting over 10 runs, pick the best one per method and dataset, then average across datasets.*
 
 ### Table 2: Diversity Leaderboard (≥99% Relevance)
 
@@ -61,6 +55,7 @@ Best diversity per strategy while maintaining ≥99% of baseline nDCG, ranked by
 | **DPP**  | **0.937** | +1.8% | +44% | **+86%** | 0.7 |
 | SSD      | 0.625 | +2.0% | +29% | +43% | 0.8 |
 | MMR      | 0.570 | +0.7% | +22% | +42% | 0.7 |
+| SMMR | 0.514 | +0.6% | +23% | +32% | 0.7 |
 | MSD      | 0.267 | +0.5% | +33% | +9% | 0.3 |
 
 *Diversity Score = geometric mean of normalized ILAD/ILMD gains (using feasible-max normalization). Higher = better balanced diversity.*
@@ -73,10 +68,15 @@ Best diversity per strategy while maintaining ≥95% of baseline nDCG, ranked by
 |----------|:---------------:|:------:|:---------:|:---------:|:-----------:|
 | **DPP**  | **0.889** | +0.2% | +49% | **+99%** | 0.8 |
 | MMR      | 0.779 | -2.9% | +39% | +91% | 0.8 |
+| SMMR | 0.540 | -2.0% | +32% | +46% | 0.7 |
 | SSD      | 0.537 | +1.5% | +31% | +49% | 0.8 |
 | MSD      | 0.485 | -2.3% | +54% | +24% | 0.4 |
 
+The tables keep the original results for MMR, MSD, DPP and SSD. For a comparison on identical splits, see the [rerun of all five methods](results/REPORT.md). We tried 117 settings for SMMR and 11 for each other method, using the same splits for tuning and evaluation.
+
 ## Plots
+
+The original four curves are unchanged. For SMMR, only `diversity` varies (`scale_factor=1.5`, `temperature=0.01`).
 
 ### ILAD (Average Diversity)
 
@@ -96,6 +96,8 @@ All strategies are fast. Even with 10,000 candidates, all complete in <15ms. The
 
 ![Latency vs Candidates](results/latency.png)
 
+*The SMMR curve comes from a [separate run](results/smmr/latency.json) with one BLAS thread, `diversity=0.5`, `scale_factor=1.5` and `temperature=0.01`. The other four curves use the original timings.*
+
 - **Typical use case** (100 candidates): all strategies complete in <1ms
 - **MMR/MSD/DPP** are same order of magnitude
 - **SSD** is moderately slower due to per-step residual matrix updates
@@ -106,6 +108,44 @@ All strategies are fast. Even with 10,000 candidates, all complete in <15ms. The
 | MSD | ~0.1ms | ~0.2ms | ~2ms |
 | DPP | ~0.1ms | ~0.3ms | ~2ms |
 | SSD | ~0.3ms | ~1ms | ~12ms |
+| SMMR | ~0.16ms | ~0.45ms | ~4.43ms |
+
+This table is for `k=10`. MMR only updates scores 9 times, so batching has little to offer here. In the [same-machine comparison](#timing-vs-mmr), MMR was faster at `k=10`. At `k=1,000`, SMMR was 9.81× faster on 10,000 candidates and 12.50× faster on 20,000.
+
+<details>
+<summary>Rebuild the plot from the original figure and saved SMMR timings</summary>
+
+```bash
+git show a7013e1:benchmarks/results/latency.png > /tmp/pyversity-latency-original.png
+python -m benchmarks report --latency-reference /tmp/pyversity-latency-original.png
+```
+
+</details>
+
+### Timing vs. MMR
+
+![Median MMR and SMMR reranking times for 10, 100, 200 and 1,000 selected items from 10,000 or 20,000 candidates](results/shortlist-latency.png)
+
+<!-- shortlist-timings -->
+| Candidates | Items selected | MMR (ms) | SMMR (ms) | MMR / SMMR |
+| ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 10 | 2.08 | 3.64 | 0.57× |
+| 10,000 | 100 | 10.42 | 5.51 | 1.89× |
+| 10,000 | 200 | 20.96 | 6.67 | 3.15× |
+| 10,000 | 1,000 | 103.19 | 10.52 | 9.81× |
+| 20,000 | 10 | 4.75 | 6.64 | 0.72× |
+| 20,000 | 100 | 31.56 | 11.22 | 2.81× |
+| 20,000 | 200 | 58.71 | 12.72 | 4.62× |
+| 20,000 | 1,000 | 274.86 | 22.00 | 12.50× |
+<!-- /shortlist-timings -->
+
+For each pool size we reused the same synthetic scores and 256-dimensional float32 embeddings across methods and values of `k`. Both methods used `diversity=0.5`. SMMR used `temperature=0.01` and `scale_factor=2`.
+
+We alternated call order on one BLAS thread and took the median of 20 calls per method after 4 warm-ups. [Raw timings](results/shortlist-latency.json)
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 python -m benchmarks latency --output-dir /tmp/pyversity-latency
+```
 
 ## Detailed Results
 
@@ -237,11 +277,12 @@ ILAD and ILMD are computed as `1 - cosine_similarity` between item embeddings.
 ### Experimental Setup
 
 - **Evaluation**: Leave-one-out protocol with up to 2,000 sampled users per dataset (all users if fewer)
-- **Runs**: 10 runs per dataset with different random seeds for robust results (20,000 total evaluations)
-- **Embeddings**: 64-dim truncated SVD on the item co-occurrence matrix (training interactions only; held-out edges excluded)
-- **Candidates**: For each user, the union of top-50 similar items per profile item (via cosine similarity), scored by mean similarity to the profile. The held-out item is eligible; other already-interacted items are excluded
+- **Runs**: 10 splits per dataset (seeds 42–51), with the same candidates and scores for all strategies on each split
+- **Embeddings**: 64-dimensional truncated SVD on the item-by-user matrix of training interactions
+- **Candidates**: For each profile item, retrieve its 50 nearest neighbors by cosine similarity. Exclude items in the training profile, sum the similarity scores for each remaining candidate and keep up to 1,000 candidates. The held-out item is eligible.
 - **Selection**: k=10 items selected by each strategy
 - **`diversity` sweep**: 0.0, 0.1, 0.2, ..., 0.9, 1.0
+- For SMMR we also tried `diversity` of 0.95 and 0.99. Each of the 13 weights was tested at all combinations of `temperature` (0.001, 0.01, 0.1) and `scale_factor` (1.5, 2, 4).
 
 <details>
 <summary>Evaluation details</summary>
@@ -256,7 +297,7 @@ Diversification is evaluated as a reranking step in a transductive next-item pre
 
 A **relevance floor** ensures fair comparison:
 
-1. **Baseline**: Compute baseline nDCG at `diversity=0` (no diversification) for each dataset
+1. **Baseline**: Use MMR at `diversity=0` for each dataset. SMMR still samples at this weight when the temperature is positive.
 2. **Filter**: Keep only configs where nDCG meets the relevance floor
 3. **Compare**: Among feasible configs, find which strategy achieves:
    - **Max ILAD**: Best overall diversity spread
@@ -272,7 +313,7 @@ The **Diversity Score** (used in Tables 2-3) measures balanced diversity improve
 - `ILMD_gain = (ILMD - ILMD_baseline) / (ILMD_feasible_max - ILMD_baseline)`
 - `Diversity Score = √(ILAD_gain × ILMD_gain)` (geometric mean)
 
-This uses **feasible-max normalization**: the max is computed only over points meeting the relevance floor, ensuring fair comparison within each constraint level.
+For each metric, the maximum comes from the settings of MMR, MSD, DPP and SSD that meet the relevance floor. We use the same maximum to score all five methods.
 
 ## Usage
 
@@ -281,7 +322,7 @@ This uses **feasible-max normalization**: the max is computed only over points m
 python -m benchmarks download
 
 # Run benchmarks
-python -m benchmarks run
+python -m benchmarks run --n-runs 10
 
 # Generate report
 python -m benchmarks report
@@ -306,6 +347,65 @@ results = run_benchmark(config)
 ```
 
 </details>
+
+## Additional timings at 64 dimensions
+
+Same [timing procedure](#timing-vs-mmr) on Apple Silicon with 64-dimensional embeddings, `diversity=0.5` and seed 42. Here SMMR uses `temperature=0.1` and `scale_factor=4`.
+
+<!-- timing -->
+| Candidates | Items returned | MMR (ms) | SMMR (ms) |
+| ---: | ---: | ---: | ---: |
+| 10,000 | 10 | 1.14 | 1.44 |
+| 10,000 | 100 | 8.50 | 2.63 |
+| 10,000 | 1,000 | 80.72 | 3.77 |
+| 20,000 | 10 | 2.13 | 2.47 |
+| 20,000 | 100 | 15.66 | 5.02 |
+| 20,000 | 1,000 | 152.16 | 7.16 |
+<!-- /timing -->
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 python -m benchmarks latency --output-dir /tmp/pyversity-latency
+```
+
+[Raw timings](results/long-shortlists.json)
+
+## Ranking quality and shortlist overlap
+
+We held out one artist per user on a single split of the full [HetRec Last.fm catalog](https://grouplens.org/datasets/hetrec-2011/) (1,000 users, median 17,459 candidates). Each method ranked 1,000 artists with `diversity=0.5`. We scored the first 100 and the full 1,000. Artists missing from the training catalog count as misses.
+
+Overlap counts shared artists regardless of rank. For SMMR we averaged over all pairs of 5 draws per user (`scale_factor=4`).
+
+| k | Method | Recall@k | nDCG@k | Overlap with MMR | Between-run overlap |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 100 | MMR | 0.3700 | 0.1295 | 100.0% | 100.0% |
+| 100 | SMMR, T=0.001 | 0.3684 | 0.1295 | 97.5% | 99.1% |
+| 100 | SMMR, T=0.1 | 0.3642 | 0.1285 | 93.6% | 91.8% |
+| 1,000 | MMR | 0.6990 | 0.1695 | 100.0% | 100.0% |
+| 1,000 | SMMR, T=0.001 | 0.7000 | 0.1697 | 97.6% | 99.7% |
+| 1,000 | SMMR, T=0.1 | 0.6948 | 0.1687 | 95.8% | 95.0% |
+
+```bash
+# Put user_artists.dat in benchmarks/data/lastfm/
+VECLIB_MAXIMUM_THREADS=1 python -m benchmarks.compare_smmr benchmarks/data/lastfm --catalog
+```
+
+[Full-catalog measurements](results/smmr/catalog.json)
+
+## Refreshing the top 10
+
+For this test we used Last.fm with the usual five-interaction filter. We ranked the same candidates 5 times for each of 1,000 users and counted how many different artists appeared across all 5 lists. The table shows the average per user.
+
+| Method | nDCG@10 | ILAD | Distinct artists in five lists |
+| --- | ---: | ---: | ---: |
+| MMR | 0.1250 | 0.3908 | 10.00 |
+| SMMR, T=0.001 | 0.1240 | 0.3963 | 10.05 |
+| SMMR, T=0.1 | 0.1237 | 0.4024 | 13.77 |
+
+```bash
+VECLIB_MAXIMUM_THREADS=1 python -m benchmarks.compare_smmr benchmarks/data/lastfm
+```
+
+[Five-refresh measurements](results/smmr/refresh.json)
 
 ## Citations
 

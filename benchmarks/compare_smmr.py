@@ -6,10 +6,10 @@ python -m benchmarks.compare_smmr /path/to/lastfm
 The data directory must contain the original HetRec 2011 user_artists.dat.
 """
 
+import argparse
 import hashlib
 import json
 import platform
-import sys
 from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter_ns
@@ -17,6 +17,7 @@ from time import perf_counter_ns
 import numpy as np
 from threadpoolctl import threadpool_info, threadpool_limits
 
+from benchmarks.catalog import compare_catalog
 from benchmarks.core.data import DatasetInfo, DatasetType, load_dataset
 from benchmarks.core.embeddings import compute_similarity_matrix, generate_embeddings, get_candidates
 from benchmarks.core.metrics import ilad, ndcg
@@ -116,9 +117,16 @@ def latency() -> dict:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("data_dir", type=Path)
+    parser.add_argument(
+        "--catalog", action="store_true", help="Rank the full artist catalog and compare shortlist membership"
+    )
+    args = parser.parse_args()
     with threadpool_limits(limits=1):
-        results = compare(Path(sys.argv[1]))
-        results["synthetic_latency_median_ms"] = latency()
+        results = compare_catalog(args.data_dir) if args.catalog else compare(args.data_dir)
+        if not args.catalog:
+            results["synthetic_latency_median_ms"] = latency()
         backends = [
             {key: pool[key] for key in ("internal_api", "version", "num_threads")}
             for pool in threadpool_info()

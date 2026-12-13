@@ -1,0 +1,57 @@
+{
+  "data": "HetRec 2011 Last.fm, 5-core",
+  "source_sha256": "254272fa721c3935e8be286d28c051b206844307128698ab4eaa41d483379416",
+  "evaluated_users": 1000,
+  "median_candidate_count": 640.5,
+  "split_seed": 42,
+  "refreshes": 5,
+  "metrics": {
+    "MMR": {
+      "ndcg_at_10": 0.12500121385149962,
+      "intra_list_average_distance": 0.3907630130909383,
+      "unique_per_user_across_five_top_10s": 10.0,
+      "ndcg_delta_vs_mmr_user_bootstrap_95pct": [
+        0.0,
+        0.0
+      ]
+    },
+    "SMMR (T=0.001)": {
+      "ndcg_at_10": 0.12401772654888972,
+      "intra_list_average_distance": 0.3963444581076503,
+      "unique_per_user_across_five_top_10s": 10.045,
+      "ndcg_delta_vs_mmr_user_bootstrap_95pct": [
+        -0.002292409295190332,
+        0.0002998437934664887
+      ]
+    },
+    "SMMR (T=0.1)": {
+      "ndcg_at_10": 0.12366590870394509,
+      "intra_list_average_distance": 0.40239591339975594,
+      "unique_per_user_across_five_top_10s": 13.77,
+      "ndcg_delta_vs_mmr_user_bootstrap_95pct": [
+        -0.003702256796172515,
+        0.0007804213901924122
+      ]
+    }
+  },
+  "synthetic_latency_median_ms": {
+    "10": {
+      "MMR": 0.173417,
+      "SMMR": 0.171417
+    },
+    "100": {
+      "MMR": 1.3624999999999998,
+      "SMMR": 0.3123125
+    }
+  },
+  "environment": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "python": "3.11.8",
+    "numpy": "2.3.3",
+    "scipy": "1.16.3",
+    "scikit-learn": "1.7.2",
+    "threadpoolctl": "3.6.0",
+    "requested_thread_limit": 1,
+    "reported_blas_backends": []
+  }
+}

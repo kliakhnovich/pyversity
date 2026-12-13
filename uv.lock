@@ -2057,6 +2057,7 @@ dependencies = [
 [package.optional-dependencies]
 benchmarks = [
     { name = "datasets" },
+    { name = "filelock" },
     { name = "huggingface-hub" },
     { name = "matplotlib" },
     { name = "pandas" },
@@ -2065,6 +2066,7 @@ benchmarks = [
     { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "scipy", version = "1.16.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "seaborn" },
+    { name = "threadpoolctl" },
     { name = "tqdm" },
 ]
 dev = [
@@ -2082,6 +2084,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "datasets", marker = "extra == 'benchmarks'", specifier = "~=3.6.0" },
+    { name = "filelock", marker = "extra == 'benchmarks'" },
     { name = "huggingface-hub", marker = "extra == 'benchmarks'", specifier = "~=0.30.0" },
     { name = "ipython", marker = "extra == 'dev'" },
     { name = "matplotlib", marker = "extra == 'benchmarks'", specifier = "~=3.10.0" },
@@ -2097,6 +2100,7 @@ requires-dist = [
     { name = "scikit-learn", marker = "extra == 'benchmarks'", specifier = ">=1.6.0" },
     { name = "scipy", marker = "extra == 'benchmarks'", specifier = ">=1.13.0" },
     { name = "seaborn", marker = "extra == 'benchmarks'", specifier = "~=0.13.0" },
+    { name = "threadpoolctl", marker = "extra == 'benchmarks'" },
     { name = "tqdm", marker = "extra == 'benchmarks'", specifier = "~=4.67.0" },
     { name = "types-requests", marker = "extra == 'dev'" },
 ]

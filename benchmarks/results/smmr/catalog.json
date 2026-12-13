@@ -1,0 +1,229 @@
+{
+  "dataset": "HetRec 2011 Last.fm, unfiltered catalog",
+  "data_sha256": "254272fa721c3935e8be286d28c051b206844307128698ab4eaa41d483379416",
+  "users": 1000,
+  "items": 17632,
+  "cold_targets_scored_as_misses": 124,
+  "candidates_min_median_max": [
+    17459,
+    17459.0,
+    17507
+  ],
+  "split_seed": 42,
+  "refreshes": 5,
+  "embedding_dim": 64,
+  "scale_factor": 4,
+  "diversity": 0.5,
+  "metrics": {
+    "retrieval": {
+      "10": {
+        "recall": 0.13,
+        "ndcg": 0.08161401041397716,
+        "intra_list_distance": 0.36205306777450036,
+        "new_vs_mmr": 0.458,
+        "new_vs_retrieval": 0.0,
+        "new_vs_another_draw": 0.0,
+        "recall_delta_vs_mmr_95pct": [
+          -0.007,
+          0.004
+        ],
+        "ndcg_delta_vs_mmr_95pct": [
+          -0.002939571569153568,
+          0.000747033044324849
+        ]
+      },
+      "100": {
+        "recall": 0.365,
+        "ndcg": 0.128219543279872,
+        "intra_list_distance": 0.5444775761633547,
+        "new_vs_mmr": 2.949,
+        "new_vs_retrieval": 0.0,
+        "new_vs_another_draw": 0.0,
+        "recall_delta_vs_mmr_95pct": [
+          -0.01,
+          -0.001
+        ],
+        "ndcg_delta_vs_mmr_95pct": [
+          -0.0024428039332776014,
+          -0.0003432660560498553
+        ]
+      },
+      "1000": {
+        "recall": 0.695,
+        "ndcg": 0.16828292176784887,
+        "intra_list_distance": 0.8206796865717727,
+        "new_vs_mmr": 24.542,
+        "new_vs_retrieval": 0.0,
+        "new_vs_another_draw": 0.0,
+        "recall_delta_vs_mmr_95pct": [
+          -0.009,
+          0.0
+        ],
+        "ndcg_delta_vs_mmr_95pct": [
+          -0.0021900852178209917,
+          -0.0002967283689725459
+        ]
+      }
+    },
+    "mmr": {
+      "10": {
+        "recall": 0.132,
+        "ndcg": 0.08266667354180347,
+        "intra_list_distance": 0.37548605358098713,
+        "new_vs_mmr": 0.0,
+        "new_vs_retrieval": 0.458,
+        "new_vs_another_draw": 0.0,
+        "recall_delta_vs_mmr_95pct": [
+          0.0,
+          0.0
+        ],
+        "ndcg_delta_vs_mmr_95pct": [
+          0.0,
+          0.0
+        ]
+      },
+      "100": {
+        "recall": 0.37,
+        "ndcg": 0.1295376577546316,
+        "intra_list_distance": 0.549850297680034,
+        "new_vs_mmr": 0.0,
+        "new_vs_retrieval": 2.949,
+        "new_vs_another_draw": 0.0,
+        "recall_delta_vs_mmr_95pct": [
+          0.0,
+          0.0
+        ],
+        "ndcg_delta_vs_mmr_95pct": [
+          0.0,
+          0.0
+        ]
+      },
+      "1000": {
+        "recall": 0.699,
+        "ndcg": 0.16948864182686635,
+        "intra_list_distance": 0.8219868249361251,
+        "new_vs_mmr": 0.0,
+        "new_vs_retrieval": 24.542,
+        "new_vs_another_draw": 0.0,
+        "recall_delta_vs_mmr_95pct": [
+          0.0,
+          0.0
+        ],
+        "ndcg_delta_vs_mmr_95pct": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "smmr_0.001": {
+      "10": {
+        "recall": 0.13219999999999998,
+        "ndcg": 0.08288600548523084,
+        "intra_list_distance": 0.3747276168386417,
+        "new_vs_mmr": 0.7288000000000004,
+        "new_vs_retrieval": 0.8904000000000002,
+        "new_vs_another_draw": 0.48079999999999967,
+        "recall_delta_vs_mmr_95pct": [
+          -0.0024000000000000002,
+          0.003
+        ],
+        "ndcg_delta_vs_mmr_95pct": [
+          -0.0005747319206710146,
+          0.0011227168746750006
+        ]
+      },
+      "100": {
+        "recall": 0.36840000000000006,
+        "ndcg": 0.12948496513418933,
+        "intra_list_distance": 0.5495802758553727,
+        "new_vs_mmr": 2.4998000000000014,
+        "new_vs_retrieval": 2.938600000000002,
+        "new_vs_another_draw": 0.8987999999999998,
+        "recall_delta_vs_mmr_95pct": [
+          -0.0062,
+          0.0028
+        ],
+        "ndcg_delta_vs_mmr_95pct": [
+          -0.0008441746309690029,
+          0.0006933218926149363
+        ]
+      },
+      "1000": {
+        "recall": 0.7,
+        "ndcg": 0.16966130538840615,
+        "intra_list_distance": 0.822300429110291,
+        "new_vs_mmr": 24.063999999999993,
+        "new_vs_retrieval": 18.998799999999974,
+        "new_vs_another_draw": 2.923700000000001,
+        "recall_delta_vs_mmr_95pct": [
+          -0.002,
+          0.005
+        ],
+        "ndcg_delta_vs_mmr_95pct": [
+          -0.0002777217011854416,
+          0.0006517108208140236
+        ]
+      }
+    },
+    "smmr_0.1": {
+      "10": {
+        "recall": 0.1312,
+        "ndcg": 0.08238369009743425,
+        "intra_list_distance": 0.38144289956866145,
+        "new_vs_mmr": 1.4854000000000005,
+        "new_vs_retrieval": 1.5280000000000005,
+        "new_vs_another_draw": 1.8152000000000017,
+        "recall_delta_vs_mmr_95pct": [
+          -0.0056,
+          0.0036000000000000003
+        ],
+        "ndcg_delta_vs_mmr_95pct": [
+          -0.0018999135510810725,
+          0.0011937014997069348
+        ]
+      },
+      "100": {
+        "recall": 0.3642000000000001,
+        "ndcg": 0.1284823506353382,
+        "intra_list_distance": 0.5532586464742878,
+        "new_vs_mmr": 6.399199999999987,
+        "new_vs_retrieval": 6.566600000000009,
+        "new_vs_another_draw": 8.211799999999998,
+        "recall_delta_vs_mmr_95pct": [
+          -0.011205000000000001,
+          -0.0007999999999999996
+        ],
+        "ndcg_delta_vs_mmr_95pct": [
+          -0.002102680143273997,
+          -1.0034630722523935e-06
+        ]
+      },
+      "1000": {
+        "recall": 0.6948000000000001,
+        "ndcg": 0.1687374619196463,
+        "intra_list_distance": 0.8232229661764547,
+        "new_vs_mmr": 42.45260000000007,
+        "new_vs_retrieval": 40.08220000000002,
+        "new_vs_another_draw": 50.17329999999998,
+        "recall_delta_vs_mmr_95pct": [
+          -0.009,
+          0.00040000000000000013
+        ],
+        "ndcg_delta_vs_mmr_95pct": [
+          -0.0015791726212115397,
+          1.838597351630899e-05
+        ]
+      }
+    }
+  },
+  "environment": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "python": "3.11.8",
+    "numpy": "2.3.3",
+    "scipy": "1.16.3",
+    "scikit-learn": "1.7.2",
+    "threadpoolctl": "3.6.0",
+    "requested_thread_limit": 1,
+    "reported_blas_backends": []
+  }
+}
